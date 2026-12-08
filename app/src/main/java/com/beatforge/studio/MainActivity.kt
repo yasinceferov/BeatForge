@@ -71,6 +71,8 @@ import androidx.core.view.WindowCompat
 import com.beatforge.studio.audio.ExportResult
 import com.beatforge.studio.model.DemoProjects
 import com.beatforge.studio.model.Track
+import com.beatforge.studio.ui.AddDialog
+import com.beatforge.studio.ui.KeyboardPanel
 import com.beatforge.studio.ui.PianoRollScreen
 import com.beatforge.studio.ui.PlaylistScreen
 import com.beatforge.studio.ui.RackScreen
@@ -121,6 +123,15 @@ fun StudioApp(vm: StudioViewModel, onExit: () -> Unit) {
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importSample(uri)
     }
+    val multiImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importManySamples(uris)
+    }
+    val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importZipPack(uri)
+    }
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.importFolderPack(uri)
+    }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.startRecording() else vm.message = "Нет разрешения на микрофон"
     }
@@ -130,8 +141,12 @@ fun StudioApp(vm: StudioViewModel, onExit: () -> Unit) {
         } else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
     val launchImport: () -> Unit = {
-        importLauncher.launch(arrayOf("audio/wav", "audio/x-wav", "audio/mpeg", "audio/ogg", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/*"))
+        multiImportLauncher.launch(arrayOf("audio/*", "application/ogg"))
     }
+    val launchZip: () -> Unit = {
+        zipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+    }
+    val launchFolder: () -> Unit = { folderLauncher.launch(null) }
 
     // Back: return to playlist first, then confirm exit (protects against accidental closing).
     BackHandler {
@@ -160,12 +175,16 @@ fun StudioApp(vm: StudioViewModel, onExit: () -> Unit) {
                 Row(Modifier.weight(1f)) {
                     NavRail(vm)
                     Box(Modifier.width(1.dp).fillMaxHeight().background(Studio.Divider))
-                    ScreenContent(vm, compact, launchImport, requestRecord) { trackMenu = it }
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        Box(Modifier.weight(1f)) { ScreenContent(vm, compact, launchImport, requestRecord, launchZip, launchFolder) { trackMenu = it } }
+                        if (vm.keyboardOpen) KeyboardPanel(vm, compact)
+                    }
                 }
             } else {
                 Box(Modifier.weight(1f)) {
-                    ScreenContent(vm, compact, launchImport, requestRecord) { trackMenu = it }
+                    ScreenContent(vm, compact, launchImport, requestRecord, launchZip, launchFolder) { trackMenu = it }
                 }
+                if (vm.keyboardOpen) KeyboardPanel(vm, compact)
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Studio.Divider))
                 BottomNav(vm)
             }
@@ -208,6 +227,28 @@ fun StudioApp(vm: StudioViewModel, onExit: () -> Unit) {
 
     trackMenu?.let { t -> TrackMenuDialog(vm, t) { trackMenu = null } }
 
+    if (vm.addDialogOpen) {
+        AddDialog(vm, onImportFiles = launchImport, onImportZip = launchZip, onImportFolder = launchFolder, onRecord = {
+            vm.browserTab = com.beatforge.studio.audio.SampleCategory.RECORDING; vm.screen = Screen.BROWSER
+        })
+    }
+
+    vm.packBusy?.let { b ->
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = Studio.Card,
+            title = { Text("Импорт пака") },
+            text = {
+                Column {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp), color = Studio.Accent, trackColor = Studio.Divider)
+                    Spacer(Modifier.height(8.dp))
+                    Text(b, fontSize = 12.sp, color = Studio.TextDim)
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
     vm.exportProgress?.let { p ->
         AlertDialog(
             onDismissRequest = {},
@@ -237,6 +278,8 @@ private fun ScreenContent(
     compact: Boolean,
     onImport: () -> Unit,
     onRecord: () -> Unit,
+    onImportZip: () -> Unit,
+    onImportFolder: () -> Unit,
     onTrackMenu: (Track) -> Unit
 ) {
     // Exclude the editing area from system back/home edge gestures.
@@ -245,7 +288,7 @@ private fun ScreenContent(
             Screen.PLAYLIST -> PlaylistScreen(vm, compact, onTrackMenu)
             Screen.PIANO -> PianoRollScreen(vm, compact)
             Screen.RACK -> RackScreen(vm, compact)
-            Screen.BROWSER -> SampleBrowserScreen(vm, compact, onImport, onRecord)
+            Screen.BROWSER -> SampleBrowserScreen(vm, compact, onImport, onRecord, onImportZip, onImportFolder)
         }
     }
 }
@@ -265,6 +308,7 @@ private fun NavRail(vm: StudioViewModel) {
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Screen.entries.forEach { s -> NavItem(s, vm.screen == s, Modifier.fillMaxWidth()) { vm.screen = s } }
+        KeysToggle(vm, Modifier.fillMaxWidth())
     }
 }
 
@@ -272,6 +316,23 @@ private fun NavRail(vm: StudioViewModel) {
 private fun BottomNav(vm: StudioViewModel) {
     Row(Modifier.fillMaxWidth().background(Studio.Panel).padding(vertical = 4.dp)) {
         Screen.entries.forEach { s -> NavItem(s, vm.screen == s, Modifier.weight(1f)) { vm.screen = s } }
+        KeysToggle(vm, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun KeysToggle(vm: StudioViewModel, modifier: Modifier) {
+    val on = vm.keyboardOpen
+    Column(
+        modifier.clickable { if (on) vm.recordArmed = false; vm.keyboardOpen = !on }.padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .background(if (on) Studio.Green.copy(alpha = 0.22f) else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 3.dp)
+        ) { Icon(Icons.Filled.Piano, "Клавиши", tint = if (on) Studio.Green else Studio.TextDim, modifier = Modifier.size(22.dp)) }
+        Text("Клавиши", fontSize = 10.sp, color = if (on) Studio.Text else Studio.TextDim, maxLines = 1)
     }
 }
 

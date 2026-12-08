@@ -28,6 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -69,7 +73,9 @@ fun SampleBrowserScreen(
     vm: StudioViewModel,
     compact: Boolean,
     onImport: () -> Unit,
-    onRecord: () -> Unit
+    onRecord: () -> Unit,
+    onImportZip: () -> Unit,
+    onImportFolder: () -> Unit
 ) {
     var renaming by remember { mutableStateOf<SampleEntry?>(null) }
     var deleting by remember { mutableStateOf<SampleEntry?>(null) }
@@ -78,7 +84,7 @@ fun SampleBrowserScreen(
         Column(Modifier.fillMaxSize().background(Studio.Background)) {
             BrowserTabs(vm, Modifier.fillMaxWidth())
             Box(Modifier.weight(1f)) {
-                EntryList(vm, onImport, onRecord, { renaming = it }, { deleting = it })
+                EntryList(vm, onImport, onRecord, onImportZip, onImportFolder, { renaming = it }, { deleting = it })
             }
             DetailPanel(vm, Modifier.fillMaxWidth().background(Studio.Panel).padding(8.dp))
         }
@@ -87,7 +93,7 @@ fun SampleBrowserScreen(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 BrowserTabs(vm, Modifier.fillMaxWidth())
                 Box(Modifier.weight(1f)) {
-                    EntryList(vm, onImport, onRecord, { renaming = it }, { deleting = it })
+                    EntryList(vm, onImport, onRecord, onImportZip, onImportFolder, { renaming = it }, { deleting = it })
                 }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(Studio.Divider))
@@ -134,7 +140,8 @@ private fun BrowserTabs(vm: StudioViewModel, modifier: Modifier) {
         listOf(
             Triple(SampleCategory.BUILTIN, "Встроенные", Icons.Filled.LibraryMusic),
             Triple(SampleCategory.USER, "Мои звуки", Icons.Filled.GraphicEq),
-            Triple(SampleCategory.RECORDING, "Записи", Icons.Filled.Mic)
+            Triple(SampleCategory.RECORDING, "Записи", Icons.Filled.Mic),
+            Triple(SampleCategory.PACK, "Паки", Icons.Filled.Inventory2)
         ).forEach { (cat, title, icon) ->
             val sel = vm.browserTab == cat
             Column(
@@ -161,6 +168,8 @@ private fun EntryList(
     vm: StudioViewModel,
     onImport: () -> Unit,
     onRecord: () -> Unit,
+    onImportZip: () -> Unit,
+    onImportFolder: () -> Unit,
     onRename: (SampleEntry) -> Unit,
     onDelete: (SampleEntry) -> Unit
 ) {
@@ -168,6 +177,11 @@ private fun EntryList(
         SampleCategory.BUILTIN -> vm.builtinEntries
         SampleCategory.USER -> vm.userEntries
         SampleCategory.RECORDING -> vm.recEntries
+        SampleCategory.PACK -> emptyList()
+    }
+    if (vm.browserTab == SampleCategory.PACK) {
+        PackList(vm, onImportZip, onImportFolder)
+        return
     }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
         if (vm.browserTab == SampleCategory.USER) {
@@ -210,6 +224,7 @@ private fun EntryList(
                         SampleCategory.BUILTIN -> Icons.Filled.LibraryMusic
                         SampleCategory.USER -> Icons.Filled.GraphicEq
                         SampleCategory.RECORDING -> Icons.Filled.Mic
+                        SampleCategory.PACK -> Icons.Filled.Inventory2
                     },
                     null, tint = if (sel) Studio.Accent else Studio.TextDim, modifier = Modifier.size(18.dp)
                 )
@@ -331,5 +346,85 @@ private fun ChipButton(text: String, active: Boolean, icon: ImageVector? = null,
     ) {
         if (icon != null) { Icon(icon, null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)) }
         Text(text, fontSize = 11.sp, color = if (active) Color.Black else Studio.Text)
+    }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PackList(vm: StudioViewModel, onImportZip: () -> Unit, onImportFolder: () -> Unit) {
+    var deleting by remember { mutableStateOf<String?>(null) }
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+        item {
+            FlowRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RackButton(Icons.Filled.FolderZip, "Импорт ZIP-пака", onClick = onImportZip)
+                RackButton(Icons.Filled.Folder, "Импорт папки", onClick = onImportFolder)
+            }
+        }
+        if (vm.packPath.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(6.dp)).background(Studio.Panel)
+                        .clickable { vm.packUp() }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.ArrowBack, null, tint = Studio.Accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("/ " + vm.packPath.replace("/", " / "), fontSize = 12.sp, color = Studio.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Icon(Icons.Filled.Delete, "Удалить папку", tint = Studio.Red, modifier = Modifier.size(28.dp).clickable { deleting = vm.packPath }.padding(4.dp))
+                }
+            }
+            item {
+                Box(Modifier.padding(vertical = 4.dp)) {
+                    RackButton(Icons.Filled.Add, "Драм-кит из папки", Studio.Green) { vm.drumKitFromFolder(vm.packPath) }
+                }
+            }
+        }
+        if (vm.packNodes.isEmpty()) {
+            item {
+                Text(
+                    if (vm.packPath.isEmpty()) "Паков пока нет. Импортируйте ZIP-архив или папку со звуками — все файлы добавятся сразу, структура папок сохранится."
+                    else "Папка пуста",
+                    color = Studio.TextDim, fontSize = 12.sp, modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+        items(vm.packNodes, key = { it.relPath }) { n ->
+            val sel = !n.isDir && vm.selectedEntry?.id == n.sampleId
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (sel) Studio.Accent.copy(alpha = 0.18f) else Studio.Card)
+                    .border(1.dp, if (sel) Studio.Accent else Studio.Divider, RoundedCornerShape(6.dp))
+                    .clickable { if (n.isDir) vm.openPackDir(n.relPath) else vm.selectPackSound(n) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    if (n.isDir) Icons.Filled.Folder else Icons.Filled.GraphicEq, null,
+                    tint = if (n.isDir) Studio.Yellow else if (sel) Studio.Accent else Studio.TextDim,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(n.name, fontSize = 13.sp, color = Studio.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (n.isDir) {
+                    Text("${n.childCount}", fontSize = 11.sp, color = Studio.TextDim)
+                    Icon(Icons.Filled.Delete, "Удалить", tint = Studio.Red, modifier = Modifier.size(32.dp).clickable { deleting = n.relPath }.padding(7.dp))
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+    deleting?.let { rel ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            containerColor = Studio.Card,
+            title = { Text("Удалить?") },
+            text = { Text("«${rel.substringAfterLast('/')}» и всё внутри будет удалено с устройства.") },
+            confirmButton = { TextButton(onClick = { vm.deletePackPath(rel); deleting = null }) { Text("Удалить", color = Studio.Red) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Отмена", color = Studio.TextDim) } }
+        )
     }
 }

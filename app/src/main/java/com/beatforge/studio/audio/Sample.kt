@@ -5,7 +5,7 @@ import kotlin.math.max
 
 const val SAMPLE_RATE = 44100
 
-enum class SampleCategory { BUILTIN, USER, RECORDING }
+enum class SampleCategory { BUILTIN, USER, RECORDING, PACK }
 
 /**
  * Decoded audio in the engine's native format: 44100 Hz float PCM.

@@ -276,7 +276,7 @@ private fun AddTrackButton(vm: StudioViewModel) {
                 .height(36.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .border(1.dp, Studio.Accent, RoundedCornerShape(6.dp))
-                .clickable { open = true },
+                .clickable { vm.addDialogOpen = true },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {

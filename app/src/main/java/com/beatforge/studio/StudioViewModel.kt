@@ -110,6 +110,18 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var savedProjects by mutableStateOf<List<String>>(emptyList())
         private set
 
+    // ---------- FL-style add dialog, keyboard, packs ----------
+    var addDialogOpen by mutableStateOf(false)
+    var keyboardOpen by mutableStateOf(false)
+    var keyboardOctave by mutableIntStateOf(3)     // lowest C shown = (octave + 1) * 12
+    var recordArmed by mutableStateOf(false)
+    var packPath by mutableStateOf("")
+        private set
+    var packNodes by mutableStateOf<List<com.beatforge.studio.audio.PackNode>>(emptyList())
+        private set
+    var packBusy by mutableStateOf<String?>(null)
+        private set
+
     init {
         val initial = projectStorage.loadAutosave() ?: DemoProjects.trap()
         applyProject(initial, resetUndo = true)
@@ -318,6 +330,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 builtinEntries = library.entries(SampleCategory.BUILTIN)
             }
         }
+        refreshPacks()
     }
 
     fun saveProject(name: String) {
@@ -524,6 +537,187 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    // ---------- Sample packs (ZIP / folders / multiple files) ----------
+
+    fun openPackDir(rel: String) {
+        packPath = rel
+        refreshPacks()
+    }
+
+    fun packUp() {
+        openPackDir(if (packPath.contains('/')) packPath.substringBeforeLast('/') else "")
+    }
+
+    fun refreshPacks() {
+        val rel = packPath
+        viewModelScope.launch(Dispatchers.IO) {
+            val nodes = library.listPackDir(rel)
+            withContext(Dispatchers.Main) { if (packPath == rel) packNodes = nodes }
+        }
+    }
+
+    private fun runPackImport(title: String, block: ((Int) -> Unit) -> com.beatforge.studio.audio.PackImportResult) {
+        if (packBusy != null) return
+        packBusy = "$title…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching {
+                block { n -> viewModelScope.launch(Dispatchers.Main) { packBusy = "$title… $n файлов" } }
+            }
+            withContext(Dispatchers.Main) {
+                packBusy = null
+                r.onSuccess { res ->
+                    browserTab = SampleCategory.PACK
+                    packPath = res.packName
+                    refreshPacks()
+                    message = "Пак «${res.packName}»: ${res.files} звуков" + if (res.skipped > 0) " (пропущено ${res.skipped})" else ""
+                }.onFailure { message = "Ошибка импорта: ${it.message}" }
+            }
+        }
+    }
+
+    fun importZipPack(uri: Uri) = runPackImport("Распаковка ZIP") { p -> library.importZip(uri, p) }
+    fun importFolderPack(uri: Uri) = runPackImport("Копирование папки") { p -> library.importTree(uri, p) }
+
+    fun importManySamples(uris: List<Uri>) {
+        if (uris.isEmpty() || packBusy != null) return
+        if (uris.size == 1) { importSample(uris[0]); return }
+        packBusy = "Импорт 0 / ${uris.size}"
+        viewModelScope.launch(Dispatchers.IO) {
+            var ok = 0
+            var fail = 0
+            uris.forEachIndexed { i, u ->
+                if (runCatching { library.import(u) }.isSuccess) ok++ else fail++
+                withContext(Dispatchers.Main) { packBusy = "Импорт ${i + 1} / ${uris.size}" }
+            }
+            withContext(Dispatchers.Main) {
+                packBusy = null
+                browserTab = SampleCategory.USER
+                refreshLists()
+                message = "Импортировано: $ok" + if (fail > 0) ", ошибок: $fail" else ""
+            }
+        }
+    }
+
+    fun selectPackSound(node: com.beatforge.studio.audio.PackNode) {
+        selectEntry(library.entryFor(node.sampleId), preview = true)
+    }
+
+    /** REC button: arms note recording and starts playback if it is stopped. */
+    fun toggleRecordArm() {
+        recordArmed = !recordArmed
+        if (recordArmed && !engine.isPlaying) engine.play()
+        message = if (recordArmed) "REC: играйте — ноты запишутся в клип" else "REC выключен"
+    }
+
+    fun cycleKeyboardTrack(dir: Int) {
+        val ts = project.tracks
+        if (ts.isEmpty()) return
+        val i = ts.indexOfFirst { it.id == keyboardTrack?.id }.coerceAtLeast(0)
+        selectedTrackId = ts[(i + dir + ts.size) % ts.size].id
+    }
+
+    fun deletePackPath(rel: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            library.deletePackPath(rel)
+            withContext(Dispatchers.Main) {
+                if (packPath == rel || packPath.startsWith("$rel/")) packPath = rel.substringBeforeLast('/', "")
+                refreshPacks()
+            }
+        }
+    }
+
+    /** Creates a new Drum Kit track whose rows are auto-picked from a pack folder. */
+    fun drumKitFromFolder(rel: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val picks = library.autoDrumKit(rel)
+            val found = picks.count { it != null }
+            picks.filterNotNull().forEach { library.load(it) }
+            withContext(Dispatchers.Main) {
+                if (found == 0) { message = "Не нашёл kick/snare/hat/clap/808 в названиях файлов"; return@withContext }
+                val base = defaultTrack(TrackType.DRUMS, project.tracks.size)
+                val t = base.copy(
+                    name = rel.substringAfterLast('/').take(14),
+                    drumSamples = DrumRows.defaultSamples.mapIndexed { i, d -> picks.getOrNull(i) ?: d }
+                )
+                update { it.copy(tracks = it.tracks + t) }
+                selectedTrackId = t.id
+                addDialogOpen = false
+                message = "Драм-кит «${t.name}»: найдено $found из ${DrumRows.COUNT} звуков"
+            }
+        }
+    }
+
+    /** FL-style "add sample as instrument": a new Sampler track playable chromatically. */
+    fun addSampleInstrument(sampleId: String, name: String) {
+        val nt = defaultTrack(TrackType.SAMPLER, project.tracks.size)
+        val t = nt.copy(name = name.take(14), sampler = nt.sampler.copy(sampleId = sampleId))
+        update { it.copy(tracks = it.tracks + t) }
+        selectedTrackId = t.id
+        addDialogOpen = false
+        keyboardOpen = true
+        viewModelScope.launch(Dispatchers.IO) { library.load(sampleId) }
+        message = "«${t.name}» — играйте на клавиатуре"
+    }
+
+    fun addInstrument(type: TrackType) {
+        addTrack(type)
+        addDialogOpen = false
+        keyboardOpen = true
+    }
+
+    /** Preview any sound by id (used by pickers). */
+    fun previewId(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val s = library.load(id)
+            withContext(Dispatchers.Main) {
+                if (s == null) message = "Не удалось декодировать звук" else engine.previewSample(s)
+            }
+        }
+    }
+
+    // ---------- Live keyboard + note recording ----------
+
+    private class Pending(val trackId: Long, val clipId: Long, val startPos: Double, val clipStep: Int)
+    private val pendingNotes = HashMap<Int, Pending>()
+
+    val keyboardTrack: Track? get() = selectedTrack ?: project.tracks.firstOrNull()
+
+    fun liveNoteOn(pitch: Int, velocity: Float = 0.85f) {
+        val t = keyboardTrack ?: return
+        engine.previewNote(t, pitch, velocity)
+        if (!(recordArmed && engine.isPlaying)) return
+        val pos = engine.positionSteps
+        val step = pos.toInt()
+        var clip = t.clips.firstOrNull { step >= it.start && step < it.end }
+        if (clip == null) {
+            val start = (step / STEPS_PER_BAR) * STEPS_PER_BAR
+            if (t.clips.any { start < it.end && start + STEPS_PER_BAR > it.start }) return
+            clip = Clip(Ids.next(), start, STEPS_PER_BAR)
+            val c = clip
+            updateTrack(t.id) { it.copy(clips = it.clips + c) }
+        }
+        val inClip = Math.round(pos - clip.start).toInt().coerceIn(0, clip.length - 1)
+        pendingNotes[pitch] = Pending(t.id, clip.id, pos, inClip)
+    }
+
+    fun liveNoteOff(pitch: Int) {
+        engine.previewNoteOff(pitch)
+        val p = pendingNotes.remove(pitch) ?: return
+        val pos = engine.positionSteps
+        var len = Math.round(pos - p.startPos).toInt()
+        if (len <= 0) len = 1 // loop wrapped or very short tap
+        val (_, clip) = findClip(p.clipId) ?: return
+        val maxLen = clip.length - p.clipStep
+        val notePitch = if (keyboardTrack?.type == TrackType.DRUMS) pitch.coerceIn(0, DrumRows.COUNT - 1) else pitch
+        if (clip.notes.any { it.pitch == notePitch && it.start == p.clipStep }) return
+        addNote(p.trackId, p.clipId, Note(notePitch, p.clipStep, len.coerceIn(1, maxOf(1, maxLen)), 0.85f))
+    }
+
+    fun allNotesOff() {
+        pendingNotes.keys.toList().forEach { liveNoteOff(it) }
+        engine.stopPreview()
     }
 
     // ---------- Presets ----------
